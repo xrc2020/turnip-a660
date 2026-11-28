@@ -8,6 +8,7 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
@@ -58,6 +59,7 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
 
     private StatsReader.Stats last = new StatsReader.Stats();
     private volatile int pingMs = -2;   // -2 = not measured yet, -1 = offline
+    private float fit = 1f;          // text scale used to keep the overlay on screen
     private int minFps = Integer.MAX_VALUE;
     private long fpsSum, fpsCount;
 
@@ -239,6 +241,70 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         ((GradientDrawable) dot.getBackground()).setColor(c);
 
         fixSpacing();
+        autoFit();
+    }
+
+    // ---------- keep it on screen ----------
+
+    private void setSizes(float f) {
+        float size = prefs.getInt(Prefs.SIZE, 16);
+        for (TextView tv : new TextView[]{minAvgText, cpuText, gpuText, batText, ramText, pingText}) {
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, (size - 2) * f);
+        }
+        fpsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, (size + 4) * f);
+        fpsLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, (size - 4) * f);
+        int d = Math.max(4, Math.round(8 * f));
+        LinearLayout.LayoutParams dl = (LinearLayout.LayoutParams) dot.getLayoutParams();
+        if (dl.width != dp(d)) {
+            dl.width = dp(d); dl.height = dp(d);
+            dot.setLayoutParams(dl);
+        }
+    }
+
+    private int[] measure() {
+        int spec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        root.measure(spec, spec);
+        return new int[]{root.getMeasuredWidth(), root.getMeasuredHeight()};
+    }
+
+    /** Shrinks the text when the overlay would be wider/taller than the screen. */
+    private void autoFit() {
+        DisplayMetrics dm = new DisplayMetrics();
+        wm.getDefaultDisplay().getRealMetrics(dm);
+        int availW = dm.widthPixels - dp(8);
+        int availH = dm.heightPixels - dp(8);
+
+        setSizes(1f);
+        int[] m = measure();
+        float target = 1f;
+        for (int pass = 0; pass < 4; pass++) {
+            float ratio = Math.min((float) availW / Math.max(1, m[0]), (float) availH / Math.max(1, m[1]));
+            if (ratio >= 1f) break;
+            target = Math.max(0.35f, target * ratio * 0.97f);
+            setSizes(target);
+            m = measure();
+            if (target <= 0.35f) break;
+        }
+        // Shrink right away; only grow back when there is clear room (stops flicker).
+        if (target < fit || target > fit + 0.06f) fit = target;
+        setSizes(fit);
+        m = measure();
+
+        // Keep the whole overlay inside the screen.
+        int maxX = Math.max(0, dm.widthPixels - m[0]);
+        int maxY = Math.max(0, dm.heightPixels - m[1]);
+        int nx = Math.max(0, Math.min(lp.x, maxX));
+        int ny = Math.max(0, Math.min(lp.y, maxY));
+        if (nx != lp.x || ny != lp.y) {
+            lp.x = nx; lp.y = ny;
+            try { wm.updateViewLayout(root, lp); } catch (Exception ignored) {}
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        main.postDelayed(this::applyStyle, 300);   // phone rotated: refit
     }
 
     private void setTemp(TextView tv, String label, float v, String key) {
@@ -384,7 +450,8 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
 
     /** Moves the overlay to the nearest left/right edge and keeps it on screen. */
     private void snapToEdge() {
-        DisplayMetrics dm = getResources().getDisplayMetrics();
+        DisplayMetrics dm = new DisplayMetrics();
+        wm.getDefaultDisplay().getRealMetrics(dm);
         int w = root.getWidth(), h = root.getHeight();
         int margin = dp(6);
         int center = lp.x + w / 2;
@@ -396,7 +463,6 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
     private void applyStyle() {
         int accent = accent();
         int bgIdx = clamp(prefs.getInt(Prefs.BG, 0), Prefs.BG_COLORS.length);
-        int size = prefs.getInt(Prefs.SIZE, 16);
         int opacity = prefs.getInt(Prefs.OPACITY, 80);
         boolean vertical = Prefs.on(prefs, Prefs.VERTICAL);
 
@@ -418,12 +484,10 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         for (TextView tv : all) {
             if (clear) tv.setShadowLayer(dp(3), 0, dp(1), 0xFF000000);
             else tv.setShadowLayer(0, 0, 0, 0);
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, size - 2);
         }
         fpsText.setTextColor(accent);
         fpsLabel.setTextColor((accent & 0x00FFFFFF) | 0xB3000000);
-        fpsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, size + 4);
-        fpsLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, size - 4);
+        fit = 1f;
         minAvgText.setTextColor((accent & 0x00FFFFFF) | 0xCC000000);
 
         root.setVisibility(Prefs.on(prefs, Prefs.HIDDEN) ? View.GONE : View.VISIBLE);
