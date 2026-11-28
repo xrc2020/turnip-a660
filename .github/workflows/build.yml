@@ -1,0 +1,136 @@
+name: Build Turnip for Adreno 660
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mesa_tag:
+        description: "Mesa tag to build (leave empty for the newest stable release)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  NDK_VERSION: r27c
+  ANDROID_API: "30"   # Android 11, matches the Lenovo Legion Phone Duel 2
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build pkg-config glslang-tools bison flex patchelf zip
+          pip3 install --user --break-system-packages "meson>=1.4" mako pyyaml packaging
+
+      - name: Install Android NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          add-to-path: false
+
+      - name: Pick Mesa version
+        id: mesa
+        run: |
+          TAG="${{ github.event.inputs.mesa_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG=$(git ls-remote --tags --refs https://gitlab.freedesktop.org/mesa/mesa.git \
+                  | awk -F/ '{print $3}' \
+                  | grep -E '^mesa-[0-9]+\.[0-9]+\.[0-9]+$' \
+                  | sort -V | tail -n1)
+          fi
+          echo "Building $TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Download Mesa source
+        run: git clone --depth 1 --branch "${{ steps.mesa.outputs.tag }}" https://gitlab.freedesktop.org/mesa/mesa.git mesa
+
+      - name: Write cross-compile settings
+        run: |
+          TC="${{ steps.ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          cat > android-aarch64.ini <<EOF
+          [binaries]
+          ar = '$TC/llvm-ar'
+          c = ['$TC/aarch64-linux-android${ANDROID_API}-clang']
+          cpp = ['$TC/aarch64-linux-android${ANDROID_API}-clang++', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-static-libstdc++']
+          c_ld = 'lld'
+          cpp_ld = 'lld'
+          strip = '$TC/llvm-strip'
+          pkg-config = ['env', 'PKG_CONFIG_LIBDIR=/nonexistent', '/usr/bin/pkg-config']
+
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8'
+          endian = 'little'
+          EOF
+          cat android-aarch64.ini
+
+      - name: Configure
+        working-directory: mesa
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          meson setup build --cross-file ../android-aarch64.ini \
+            -Dbuildtype=release \
+            -Dplatforms=android \
+            -Dplatform-sdk-version=${ANDROID_API} \
+            -Dandroid-stub=true \
+            -Dgallium-drivers= \
+            -Dvulkan-drivers=freedreno \
+            -Dfreedreno-kmds=kgsl \
+            -Degl=disabled \
+            -Dglx=disabled \
+            -Dgbm=disabled \
+            -Dllvm=disabled \
+            -Dzstd=disabled \
+            -Dvalgrind=disabled \
+            -Db_lto=true \
+            -Dstrip=true
+
+      - name: Build
+        working-directory: mesa
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          ninja -C build src/freedreno/vulkan/libvulkan_freedreno.so
+
+      - name: Package for AdrenoTools
+        id: pkg
+        run: |
+          VER="${{ steps.mesa.outputs.tag }}"
+          mkdir -p out
+          cp mesa/build/src/freedreno/vulkan/libvulkan_freedreno.so out/vulkan.ad06xx.so
+          patchelf --set-soname vulkan.adreno.so out/vulkan.ad06xx.so
+          cat > out/meta.json <<EOF
+          {
+            "schemaVersion": 1,
+            "name": "Turnip ${VER#mesa-} (Adreno 660)",
+            "description": "Mesa Turnip built from stable ${VER} for Adreno 6xx / Lenovo Legion Phone Duel 2",
+            "author": "xrc2020",
+            "packageVersion": "${{ github.run_number }}",
+            "vendor": "Mesa",
+            "driverVersion": "${VER#mesa-}",
+            "minApi": 28,
+            "libraryName": "vulkan.ad06xx.so"
+          }
+          EOF
+          NAME="Turnip-${VER#mesa-}-A660-r${{ github.run_number }}.zip"
+          (cd out && zip -9 "../$NAME" vulkan.ad06xx.so meta.json)
+          echo "zip=$NAME" >> "$GITHUB_OUTPUT"
+          ls -la out "$NAME"
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: turnip-${{ steps.mesa.outputs.tag }}-r${{ github.run_number }}
+          name: Turnip ${{ steps.mesa.outputs.tag }} for Adreno 660 (build ${{ github.run_number }})
+          body: |
+            Mesa Turnip Vulkan driver built from the stable **${{ steps.mesa.outputs.tag }}** release,
+            for Adreno 6xx GPUs (Lenovo Legion Phone Duel 2 / Snapdragon 888 / Adreno 660).
+
+            Install: download the .zip below, then add it in the game's GPU driver settings.
+          files: ${{ steps.pkg.outputs.zip }}
