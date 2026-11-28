@@ -37,6 +37,7 @@ public class MainActivity extends Activity {
     private TextView overlayStatus, fpsStatus;
     private Button overlayBtn, startBtn;
     private LinearLayout swatchRow, bgRow;
+    private Switch lockToggle;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -60,7 +61,7 @@ public class MainActivity extends Activity {
         TextView title = text("FPS Overlay", 26, TEXT);
         title.setTypeface(Typeface.create("sans-serif-condensed", Typeface.BOLD));
         content.addView(title);
-        TextView sub = text("Drag the overlay to move it. Tap it to switch color.", 14, MUTED);
+        TextView sub = text("Drag the overlay to move it. Tap it to switch color. Long-press it to lock.", 14, MUTED);
         sub.setPadding(0, dp(4), 0, dp(12));
         content.addView(sub);
 
@@ -89,19 +90,32 @@ public class MainActivity extends Activity {
         c2.addView(bgRow);
         buildBgChips();
 
-        // --- Size + opacity
-        LinearLayout c3 = card("Look");
+        // --- Layout & behaviour
+        LinearLayout c3 = card("Layout");
+        c3.addView(label("Direction"));
+        c3.addView(boolChips(new String[]{"Horizontal", "Vertical"}, Prefs.VERTICAL));
+        c3.addView(label("Temperature unit"));
+        c3.addView(boolChips(new String[]{"°C", "°F"}, Prefs.FAHRENHEIT));
         c3.addView(slider("Size", Prefs.SIZE, 16, 10, 28));
         c3.addView(slider("Background opacity", Prefs.OPACITY, 80, 20, 100));
+        c3.addView(toggle("FPS color by speed (green / yellow / red)", Prefs.FPS_COLORS));
+        c3.addView(toggle("Snap to screen edge", Prefs.SNAP));
+        lockToggle = (Switch) toggle("Lock position (or long-press the overlay)", Prefs.LOCKED);
+        c3.addView(lockToggle);
 
         // --- What to show
         LinearLayout c4 = card("Show");
         c4.addView(toggle("FPS", Prefs.SHOW_FPS));
+        c4.addView(toggle("Min / average FPS", Prefs.SHOW_MINAVG));
         c4.addView(toggle("CPU temperature", Prefs.SHOW_CPU));
         c4.addView(toggle("GPU temperature", Prefs.SHOW_GPU));
         c4.addView(toggle("Battery temperature", Prefs.SHOW_BAT));
-        TextView note = text("CPU/GPU temperature appears only if your phone allows apps to read it. "
-                + "Battery temperature always works.", 12, MUTED);
+        c4.addView(toggle("Battery %", Prefs.SHOW_BATPCT));
+        c4.addView(toggle("RAM usage", Prefs.SHOW_RAM));
+        c4.addView(toggle("Ping (ms)", Prefs.SHOW_PING));
+        TextView note = text("Ping measures your internet delay (to Cloudflare 1.1.1.1), so a high "
+                + "number means your connection is the cause of lag. Min / average FPS can be "
+                + "reset from the notification.", 12, MUTED);
         note.setPadding(0, dp(6), 0, 0);
         c4.addView(note);
 
@@ -133,6 +147,7 @@ public class MainActivity extends Activity {
 
     private void refresh() {
         buildSwatches();
+        lockToggle.setChecked(Prefs.on(prefs, Prefs.LOCKED));
         boolean canDraw = Settings.canDrawOverlays(this);
         overlayStatus.setText(canDraw ? "✓ Permission granted" : "Permission needed to draw over games");
         overlayStatus.setTextColor(canDraw ? 0xFF00E676 : 0xFFFFC400);
@@ -254,6 +269,42 @@ public class MainActivity extends Activity {
         return b;
     }
 
+    private TextView label(String s) {
+        TextView t = text(s, 14, MUTED);
+        t.setPadding(0, dp(10), 0, dp(6));
+        return t;
+    }
+
+    /** Two chips for an on/off setting: names[0] = off, names[1] = on. */
+    private LinearLayout boolChips(String[] names, String key) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        fillBoolChips(row, names, key);
+        return row;
+    }
+
+    private void fillBoolChips(LinearLayout row, String[] names, String key) {
+        row.removeAllViews();
+        int sel = Prefs.on(prefs, key) ? 1 : 0;
+        for (int i = 0; i < names.length; i++) {
+            final boolean value = i == 1;
+            TextView chip = text(names[i], 14, i == sel ? 0xFF000000 : TEXT);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(4), dp(9), dp(4), dp(9));
+            GradientDrawable d = new GradientDrawable();
+            d.setCornerRadius(dp(20));
+            d.setColor(i == sel ? 0xFF00E5FF : 0xFF263038);
+            chip.setBackground(d);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMargins(dp(3), 0, dp(3), 0);
+            chip.setOnClickListener(v -> {
+                prefs.edit().putBoolean(key, value).apply();
+                fillBoolChips(row, names, key);
+            });
+            row.addView(chip, lp);
+        }
+    }
+
     private View slider(String label, String key, int def, int min, int max) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -281,7 +332,7 @@ public class MainActivity extends Activity {
         s.setText(label);
         s.setTextColor(TEXT);
         s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        s.setChecked(prefs.getBoolean(key, true));
+        s.setChecked(Prefs.on(prefs, key));
         s.setPadding(0, dp(6), 0, dp(6));
         s.setOnCheckedChangeListener((v, on) -> prefs.edit().putBoolean(key, on).apply());
         return s;

@@ -3,6 +3,7 @@ package com.xrc2020.fpsoverlay;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.app.ActivityManager;
 import android.content.pm.PackageManager;
 import android.os.BatteryManager;
 
@@ -23,6 +24,9 @@ final class StatsReader {
         float cpu = Float.NaN;
         float gpu = Float.NaN;
         float battery = Float.NaN;
+        int batteryPct = -1;
+        float ramUsedGb = Float.NaN;
+        float ramTotalGb = Float.NaN;
     }
 
     private final Context ctx;
@@ -47,7 +51,8 @@ final class StatsReader {
         if (s.fpsAllowed) s.fps = readFps();
         s.cpu = maxTemp(cpuZones);
         s.gpu = maxTemp(gpuZones);
-        s.battery = readBattery();
+        readBattery(s);
+        readRam(s);
         return s;
     }
 
@@ -92,11 +97,24 @@ final class StatsReader {
         }
     }
 
-    private float readBattery() {
+    private void readBattery(Stats s) {
         Intent i = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-        if (i == null) return Float.NaN;
+        if (i == null) return;
         int t = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
-        return t == Integer.MIN_VALUE ? Float.NaN : t / 10f;
+        if (t != Integer.MIN_VALUE) s.battery = t / 10f;
+        int level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+        int scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+        if (level >= 0 && scale > 0) s.batteryPct = Math.round(level * 100f / scale);
+    }
+
+    private void readRam(Stats s) {
+        ActivityManager am = ctx.getSystemService(ActivityManager.class);
+        if (am == null) return;
+        ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+        am.getMemoryInfo(mi);
+        float gb = 1024f * 1024f * 1024f;
+        s.ramTotalGb = mi.totalMem / gb;
+        s.ramUsedGb = (mi.totalMem - mi.availMem) / gb;
     }
 
     // ---------- FPS ----------
