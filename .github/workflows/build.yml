@@ -89,7 +89,6 @@ jobs:
             -Dllvm=disabled \
             -Dzstd=disabled \
             -Dvalgrind=disabled \
-            -Db_lto=true \
             -Dstrip=true
 
       - name: Build
