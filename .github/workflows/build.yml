@@ -3,6 +3,10 @@ name: Build Turnip for Adreno 660
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "fps-overlay/**"
+      - ".github/workflows/overlay.yml"
+      - "README.md"
   workflow_dispatch:
     inputs:
       mesa_tag:
