@@ -1,0 +1,46 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.xrc.trackpad'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.xrc.trackpad'
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+
+    // Fixed key so new versions install over old ones.
+    signingConfigs {
+        shared {
+            storeFile file('trackpad.keystore')
+            storePassword 'trackpad'
+            keyAlias 'trackpad'
+            keyPassword 'trackpad'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.shared
+        }
+        debug {
+            signingConfig signingConfigs.shared
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}

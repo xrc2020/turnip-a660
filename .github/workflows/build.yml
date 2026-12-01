@@ -6,6 +6,8 @@ on:
     paths-ignore:
       - "fps-overlay/**"
       - ".github/workflows/overlay.yml"
+      - "wireless-trackpad/**"
+      - ".github/workflows/trackpad.yml"
       - "README.md"
   workflow_dispatch:
     inputs:
