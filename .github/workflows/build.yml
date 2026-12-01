@@ -22,8 +22,36 @@ env:
   ANDROID_API: "30"   # Android 11, matches the Lenovo Legion Phone Duel 2
 
 jobs:
-  build:
+  version:
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.mesa.outputs.tag }}
+    steps:
+      - name: Pick Mesa version
+        id: mesa
+        run: |
+          TAG="${{ github.event.inputs.mesa_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG=$(git ls-remote --tags --refs https://gitlab.freedesktop.org/mesa/mesa.git \
+                  | awk -F/ '{print $3}' \
+                  | grep -E '^mesa-[0-9]+\.[0-9]+\.[0-9]+$' \
+                  | sort -V | tail -n1)
+          fi
+          echo "Building $TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each variant turns on one of Turnip's built-in workarounds by default.
+        # standard = no workaround. Try the others if you see graphics glitches.
+        variant: [standard, sysmem, nolrz, noubwc]
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+      VARIANT: ${{ matrix.variant }}
     steps:
       - name: Install build tools
         run: |
@@ -38,21 +66,26 @@ jobs:
           ndk-version: ${{ env.NDK_VERSION }}
           add-to-path: false
 
-      - name: Pick Mesa version
-        id: mesa
-        run: |
-          TAG="${{ github.event.inputs.mesa_tag }}"
-          if [ -z "$TAG" ]; then
-            TAG=$(git ls-remote --tags --refs https://gitlab.freedesktop.org/mesa/mesa.git \
-                  | awk -F/ '{print $3}' \
-                  | grep -E '^mesa-[0-9]+\.[0-9]+\.[0-9]+$' \
-                  | sort -V | tail -n1)
-          fi
-          echo "Building $TAG"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-
       - name: Download Mesa source
-        run: git clone --depth 1 --branch "${{ steps.mesa.outputs.tag }}" https://gitlab.freedesktop.org/mesa/mesa.git mesa
+        run: git clone --depth 1 --branch "$TAG" https://gitlab.freedesktop.org/mesa/mesa.git mesa
+
+      - name: Turn on workaround (${{ matrix.variant }})
+        if: matrix.variant != 'standard'
+        working-directory: mesa
+        run: |
+          # Make sure this Mesa version still knows the option.
+          grep -rn "\"$VARIANT\"" src/freedreno/vulkan/ | head -3
+          grep -rqs "\"$VARIANT\"" src/freedreno/vulkan/ || { echo "Option $VARIANT not found in this Mesa"; exit 1; }
+          # Set TU_DEBUG when the driver loads, unless it is already set.
+          cat >> src/freedreno/vulkan/tu_device.cc <<EOF
+
+          #include <stdlib.h>
+          __attribute__((constructor)) static void a660_default_tu_debug(void)
+          {
+             setenv("TU_DEBUG", "$VARIANT", 0);
+          }
+          EOF
+          tail -n 7 src/freedreno/vulkan/tu_device.cc
 
       - name: Write cross-compile settings
         run: |
@@ -73,7 +106,6 @@ jobs:
           cpu = 'armv8'
           endian = 'little'
           EOF
-          cat android-aarch64.ini
 
       - name: Configure
         working-directory: mesa
@@ -102,38 +134,60 @@ jobs:
           ninja -C build src/freedreno/vulkan/libvulkan_freedreno.so
 
       - name: Package for AdrenoTools
-        id: pkg
         run: |
-          VER="${{ steps.mesa.outputs.tag }}"
+          VER="${TAG#mesa-}"
+          if [ "$VARIANT" = standard ]; then SUFFIX=""; LABEL=""; else SUFFIX="-$VARIANT"; LABEL=" $VARIANT"; fi
           mkdir -p out
           cp mesa/build/src/freedreno/vulkan/libvulkan_freedreno.so out/vulkan.ad06xx.so
           patchelf --set-soname vulkan.adreno.so out/vulkan.ad06xx.so
           cat > out/meta.json <<EOF
           {
             "schemaVersion": 1,
-            "name": "Turnip ${VER#mesa-} (Adreno 660)",
-            "description": "Mesa Turnip built from stable ${VER} for Adreno 6xx / Lenovo Legion Phone Duel 2",
+            "name": "Turnip ${VER}${LABEL} (Adreno 660)",
+            "description": "Mesa Turnip ${VER} for Adreno 6xx / Lenovo Legion Phone Duel 2. Workaround: ${VARIANT}",
             "author": "xrc2020",
             "packageVersion": "${{ github.run_number }}",
             "vendor": "Mesa",
-            "driverVersion": "${VER#mesa-}",
+            "driverVersion": "${VER}",
             "minApi": 28,
             "libraryName": "vulkan.ad06xx.so"
           }
           EOF
-          NAME="Turnip-${VER#mesa-}-A660-r${{ github.run_number }}.zip"
+          NAME="Turnip-${VER}-A660${SUFFIX}-r${{ github.run_number }}.zip"
           (cd out && zip -9 "../$NAME" vulkan.ad06xx.so meta.json)
-          echo "zip=$NAME" >> "$GITHUB_OUTPUT"
-          ls -la out "$NAME"
+          ls -la "$NAME"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: driver-${{ matrix.variant }}
+          path: Turnip-*.zip
+
+  publish:
+    needs: [version, build]
+    if: always() && needs.version.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - run: ls -la dist
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: turnip-${{ steps.mesa.outputs.tag }}-r${{ github.run_number }}
-          name: Turnip ${{ steps.mesa.outputs.tag }} for Adreno 660 (build ${{ github.run_number }})
+          tag_name: turnip-${{ needs.version.outputs.tag }}-r${{ github.run_number }}
+          name: Turnip ${{ needs.version.outputs.tag }} for Adreno 660 (build ${{ github.run_number }})
           body: |
-            Mesa Turnip Vulkan driver built from the stable **${{ steps.mesa.outputs.tag }}** release,
+            Mesa Turnip Vulkan driver built from the stable **${{ needs.version.outputs.tag }}** release,
             for Adreno 6xx GPUs (Lenovo Legion Phone Duel 2 / Snapdragon 888 / Adreno 660).
 
-            Install: download the .zip below, then add it in the game's GPU driver settings.
-          files: ${{ steps.pkg.outputs.zip }}
+            Which zip to use:
+            - **no suffix**: standard driver
+            - **-sysmem**: draws the whole screen at once instead of in tiles. Fixes most flicker, may cost some FPS
+            - **-nolrz**: turns off an early depth-test shortcut. Often fixes flicker on water and see-through effects
+            - **-noubwc**: turns off texture compression. Fixes some corrupted or flashing textures
+
+            Install: download a .zip below, then add it in the game's GPU driver settings.
+          files: dist/*.zip
