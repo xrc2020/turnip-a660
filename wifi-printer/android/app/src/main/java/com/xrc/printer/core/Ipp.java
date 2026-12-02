@@ -245,7 +245,14 @@ public final class Ipp {
 
     /** Turns ipp://host:port/path into the http:// URL the request is POSTed to. */
     public static String httpUrl(String ippUri) {
-        if (ippUri.startsWith("ipps://")) return "https://" + ippUri.substring(7);
+        if (ippUri.startsWith("ipps://")) {
+            String rest = ippUri.substring(7);
+            int slash = rest.indexOf('/');
+            String hostPort = slash < 0 ? rest : rest.substring(0, slash);
+            String path = slash < 0 ? "/" : rest.substring(slash);
+            if (!hostPort.contains(":") || hostPort.endsWith("]")) hostPort += ":631";
+            return "https://" + hostPort + path;
+        }
         if (ippUri.startsWith("ipp://")) {
             String rest = ippUri.substring(6);
             int slash = rest.indexOf('/');
@@ -259,11 +266,16 @@ public final class Ipp {
 
     /** Sends a request with an optional document file after it. */
     public static Response send(String ippUri, byte[] request, File document) throws IOException {
+        return send(ippUri, request, document, document == null ? 10000 : 180000);
+    }
+
+    public static Response send(String ippUri, byte[] request, File document, int readTimeoutMs) throws IOException {
         URL url = new URL(httpUrl(ippUri));
         HttpURLConnection c = (HttpURLConnection) url.openConnection();
+        if (c instanceof javax.net.ssl.HttpsURLConnection) trustLocalPrinter((javax.net.ssl.HttpsURLConnection) c);
         try {
-            c.setConnectTimeout(6000);
-            c.setReadTimeout(180000);
+            c.setConnectTimeout(5000);
+            c.setReadTimeout(readTimeoutMs);
             c.setDoOutput(true);
             c.setRequestMethod("POST");
             c.setRequestProperty("Content-Type", "application/ipp");
@@ -280,12 +292,46 @@ public final class Ipp {
             }
             out.flush();
             int code = c.getResponseCode();
+            if (code == 426) throw new IOException("HTTP 426 (printer wants a secure connection)");
             if (code != 200) throw new IOException("Printer answered HTTP " + code);
             try (InputStream in = c.getInputStream()) {
                 return parse(in);
             }
         } finally {
             c.disconnect();
+        }
+    }
+
+    /**
+     * Printers use self-made (self-signed) certificates for https, so normal
+     * certificate checks always fail. Only used for printer addresses on your own network.
+     */
+    private static void trustLocalPrinter(javax.net.ssl.HttpsURLConnection c) {
+        try {
+            javax.net.ssl.TrustManager[] all = {new javax.net.ssl.X509TrustManager() {
+                @Override
+                public void checkClientTrusted(java.security.cert.X509Certificate[] a, String b) {
+                }
+
+                @Override
+                public void checkServerTrusted(java.security.cert.X509Certificate[] a, String b) {
+                }
+
+                @Override
+                public java.security.cert.X509Certificate[] getAcceptedIssuers() {
+                    return new java.security.cert.X509Certificate[0];
+                }
+            }};
+            javax.net.ssl.SSLContext ctx = javax.net.ssl.SSLContext.getInstance("TLS");
+            ctx.init(null, all, new java.security.SecureRandom());
+            c.setSSLSocketFactory(ctx.getSocketFactory());
+            c.setHostnameVerifier(new javax.net.ssl.HostnameVerifier() {
+                @Override
+                public boolean verify(String h, javax.net.ssl.SSLSession s) {
+                    return true;
+                }
+            });
+        } catch (Exception ignored) {
         }
     }
 

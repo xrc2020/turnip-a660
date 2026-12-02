@@ -461,7 +461,7 @@ public class MainActivity extends Activity {
                         @Override
                         public void run() {
                             if (fe != null) {
-                                idle("Couldn't talk to it: " + fe);
+                                idle("Couldn't talk to it: " + fe + "\nTip: try Add by IP with the address from the printer's network settings.");
                                 return;
                             }
                             Model.Printer p = new Model.Printer();

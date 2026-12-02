@@ -83,14 +83,87 @@ final class Finder {
             l.done("Search failed: " + e.getMessage());
             return;
         }
+        scanSubnet();
         MAIN.postDelayed(new Runnable() {
             @Override
             public void run() {
                 Listener cur = listener;
                 stop();
-                if (cur != null) cur.done(seen.isEmpty() ? "No printers found on this Wi-Fi" : null);
+                if (cur != null) cur.done(seen.isEmpty() ? "No printers found on this Wi-Fi. Try Add by IP." : null);
             }
-        }, 8000);
+        }, 12000);
+    }
+
+    /** Shows a result once per address (main thread). */
+    private void post(final Found f, final String key) {
+        MAIN.post(new Runnable() {
+            @Override
+            public void run() {
+                if (listener == null || seen.contains(key)) return;
+                seen.add(key);
+                listener.found(f);
+            }
+        });
+    }
+
+    /**
+     * Knocks on port 631 (IPP) of every address on this Wi-Fi. Finds printers even when
+     * the router blocks Bonjour/mDNS, and always gives a normal IPv4 address.
+     */
+    private void scanSubnet() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                java.net.Inet4Address me = null;
+                try {
+                    ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+                    Network n = cm.getActiveNetwork();
+                    LinkProperties lp = n == null ? null : cm.getLinkProperties(n);
+                    if (lp != null) {
+                        for (android.net.LinkAddress la : lp.getLinkAddresses()) {
+                            if (la.getAddress() instanceof java.net.Inet4Address) me = (java.net.Inet4Address) la.getAddress();
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+                if (me == null) return;
+                final byte[] base = me.getAddress();
+                final int self = base[3] & 0xFF;
+                java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(48);
+                for (int i = 1; i < 255; i++) {
+                    if (i == self) continue;
+                    final int last = i;
+                    pool.execute(new Runnable() {
+                        @Override
+                        public void run() {
+                            String ip = (base[0] & 0xFF) + "." + (base[1] & 0xFF) + "." + (base[2] & 0xFF) + "." + last;
+                            if (!portOpen(ip, 631)) return;
+                            Found f = new Found();
+                            try {
+                                com.xrc.printer.core.Printing.Caps caps = Jobs.query("ipp://" + ip + ":631/ipp/print");
+                                f.name = caps.model;
+                                f.uri = caps.uri;
+                            } catch (Exception e) {
+                                f.name = "Printer at " + ip;
+                                f.uri = "ipp://" + ip + ":631/ipp/print";
+                            }
+                            f.kind = "Wi-Fi · " + ip;
+                            post(f, ip + "#ipp");
+                        }
+                    });
+                }
+                pool.shutdown();
+            }
+        }).start();
+    }
+
+    private static boolean portOpen(String ip, int port) {
+        try (java.net.Socket s = new java.net.Socket()) {
+            s.connect(new java.net.InetSocketAddress(ip, port), 600);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     void stop() {
@@ -180,12 +253,8 @@ final class Finder {
     private void handleResolved(NsdServiceInfo i) {
         InetAddress a = i.getHost();
         if (a == null || listener == null) return;
+        if (a instanceof Inet6Address) return; // the network scan finds its IPv4 address instead
         String host = a.getHostAddress();
-        if (a instanceof Inet6Address) {
-            int pct = host.indexOf('%');
-            if (pct > 0) host = host.substring(0, pct);
-            host = "[" + host + "]";
-        }
         boolean raw = i.getServiceType().contains("pdl-datastream");
         String uri;
         if (raw) {
@@ -204,7 +273,7 @@ final class Finder {
         Found f = new Found();
         f.name = i.getServiceName();
         f.uri = uri;
-        f.kind = raw ? "Wi-Fi · raw port " + i.getPort() : "Wi-Fi";
+        f.kind = raw ? "Wi-Fi · raw port " + i.getPort() : "Wi-Fi · " + host;
         listener.found(f);
     }
 

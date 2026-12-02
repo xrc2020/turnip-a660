@@ -15,20 +15,39 @@ final class Jobs {
         try {
             return Printing.query(uri);
         } catch (IOException first) {
-            if (!uri.startsWith("ipp://")) throw first;
+            if (!uri.startsWith("ipp://") && !uri.startsWith("ipps://")) throw first;
             String host = Model.hostOf(uri);
-            String rest = uri.substring(6 + host.length());
-            String port = rest.startsWith(":") ? rest.substring(0, rest.indexOf('/') < 0 ? rest.length() : rest.indexOf('/')) : ":631";
-            for (String path : new String[]{"/ipp/print", "/ipp/printer", "/ipp", "/"}) {
-                String alt = "ipp://" + host + port + path;
+            // Same printer, other common addresses: secure (ipps) first, then other paths.
+            String[] alts = {
+                    "ipps://" + host + ":631/ipp/print",
+                    "ipps://" + host + ":443/ipp/print",
+                    "ipp://" + host + ":631/ipp/print",
+                    "ipp://" + host + ":631/ipp/printer",
+                    "ipp://" + host + ":631/ipp",
+                    "ipp://" + host + ":80/ipp/print",
+            };
+            boolean refused = first instanceof java.net.ConnectException
+                    || first instanceof java.net.NoRouteToHostException
+                    || first instanceof java.net.SocketTimeoutException && String.valueOf(first.getMessage()).contains("connect");
+            for (String alt : alts) {
                 if (alt.equals(uri)) continue;
+                if (refused && alt.contains(":631/")) continue; // port 631 itself is unreachable
                 try {
                     return Printing.query(alt);
                 } catch (IOException ignored) {
                 }
             }
-            throw first;
+            throw new IOException(why(first));
         }
+    }
+
+    /** Short, human message for a network error. */
+    static String why(Exception e) {
+        String m = String.valueOf(e.getMessage());
+        if (e instanceof java.net.SocketTimeoutException) return "No answer from printer (timeout)";
+        if (e instanceof java.net.ConnectException) return "Printer refused the connection (" + m + ")";
+        if (e instanceof java.net.NoRouteToHostException) return "Can't reach that address from this phone";
+        return e.getClass().getSimpleName() + ": " + m;
     }
 
     /** Finds an IPP printer at a bare IP address. */
