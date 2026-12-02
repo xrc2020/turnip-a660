@@ -8,6 +8,8 @@ on:
       - ".github/workflows/overlay.yml"
       - "wireless-trackpad/**"
       - ".github/workflows/trackpad.yml"
+      - "wifi-printer/**"
+      - ".github/workflows/printer.yml"
       - "README.md"
   workflow_dispatch:
     inputs:
