@@ -1,0 +1,49 @@
+name: Build Baby Cam app
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "babycam/**"
+      - ".github/workflows/babycam.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build APK
+        working-directory: babycam/android
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Rename APK
+        id: apk
+        run: |
+          NAME="BabyCam-r${{ github.run_number }}.apk"
+          cp babycam/android/app/build/outputs/apk/release/app-release.apk "$NAME"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          ls -la "$NAME"
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: babycam-r${{ github.run_number }}
+          name: Baby Cam (build ${{ github.run_number }})
+          body: |
+            Baby monitor: install the same .apk on the old tablet (choose Camera) and on your phone (choose Viewer).
+            You can also watch in any browser at http://TABLET-IP:8080 (PIN shown on the tablet).
+          files: ${{ steps.apk.outputs.name }}
