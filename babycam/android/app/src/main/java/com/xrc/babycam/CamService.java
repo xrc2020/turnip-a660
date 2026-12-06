@@ -89,7 +89,8 @@ public class CamService extends Service implements CamServer.Backend {
         night = prefs.getBoolean("night", false);
         if (cameraId >= Camera.getNumberOfCameras()) cameraId = 0;
 
-        startForeground(1, notification());
+        applyNotification();
+        scheduleWatchdog(this, true);
 
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "babycam:run");
@@ -137,6 +138,42 @@ public class CamService extends Service implements CamServer.Backend {
         return START_STICKY; // Android restarts it if it gets killed
     }
 
+    static boolean canHideNotification() {
+        return Build.VERSION.SDK_INT < 26;
+    }
+
+    /** Shows or hides the "Baby cam is on" notification (hiding needs Android 7 or older). */
+    void applyNotification() {
+        boolean hide = prefs.getBoolean("hideNotif", false) && canHideNotification();
+        if (hide) {
+            stopForeground(true);
+        } else {
+            startForeground(1, notification());
+        }
+    }
+
+    /**
+     * Every 5 minutes, asks Android to start the camera service again. If it is still
+     * running this does nothing; if Android closed it (low memory), it comes back.
+     */
+    static void scheduleWatchdog(Context c, boolean on) {
+        try {
+            android.app.AlarmManager am = (android.app.AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+            Intent i = new Intent(c, CamService.class);
+            int flags = Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0;
+            PendingIntent pi = Build.VERSION.SDK_INT >= 26
+                    ? PendingIntent.getForegroundService(c, 7, i, flags)
+                    : PendingIntent.getService(c, 7, i, flags);
+            if (on) {
+                am.setInexactRepeating(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                        SystemClock.elapsedRealtime() + 5 * 60_000, 5 * 60_000, pi);
+            } else {
+                am.cancel(pi);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     @Override
     public void onDestroy() {
         instance = null;
@@ -179,12 +216,16 @@ public class CamService extends Service implements CamServer.Backend {
         Notification.Builder b;
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-            nm.createNotificationChannel(new NotificationChannel("cam", "Baby cam", NotificationManager.IMPORTANCE_LOW));
+            NotificationChannel ch = new NotificationChannel("cam", "Baby cam", NotificationManager.IMPORTANCE_MIN);
+            ch.setShowBadge(false);
+            nm.createNotificationChannel(ch);
             b = new Notification.Builder(this, "cam");
         } else {
             //noinspection deprecation
             b = new Notification.Builder(this);
         }
+        //noinspection deprecation
+        b.setPriority(Notification.PRIORITY_MIN);
         return b.setContentTitle("Baby cam is on")
                 .setContentText("Watch from your phone: " + Net.ip(this) + ":" + CamServer.HTTP_PORT)
                 .setSmallIcon(android.R.drawable.presence_video_online)

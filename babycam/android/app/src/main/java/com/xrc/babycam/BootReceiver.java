@@ -18,11 +18,5 @@ public class BootReceiver extends BroadcastReceiver {
             else c.startService(s);
         } catch (Exception ignored) {
         }
-        try {
-            Intent a = new Intent(c, CamActivity.class);
-            a.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            c.startActivity(a);
-        } catch (Exception ignored) {
-        }
     }
 }

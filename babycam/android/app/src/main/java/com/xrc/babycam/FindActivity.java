@@ -229,7 +229,7 @@ public class FindActivity extends Activity {
         final EditText e = field("PIN", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         new AlertDialog.Builder(this)
                 .setTitle("PIN for " + c.name)
-                .setMessage("It's shown on the tablet screen (tap the black screen, then Settings).")
+                .setMessage("It's shown in the Baby Cam app on the tablet.")
                 .setView(e)
                 .setPositiveButton("Watch", new DialogInterface.OnClickListener() {
                     @Override

@@ -25,7 +25,8 @@ import java.util.List;
 
 /**
  * The tablet's screen. Before starting: shows address + PIN and settings.
- * While running: the screen stays black (camera runs in the background).
+ * While running: the camera works in the background; the tablet can be used normally.
+ * Optional clock screen.
  */
 public class CamActivity extends Activity {
     private static final String[] QUALITY = {"Low (saves Wi-Fi)", "Medium", "High"};
@@ -44,13 +45,17 @@ public class CamActivity extends Activity {
         super.onCreate(b);
         prefs = getSharedPreferences("babycam", MODE_PRIVATE);
         prefs.edit().putString("role", "camera").apply();
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         root = new FrameLayout(this);
         root.setBackgroundColor(0xFF000000);
         setContentView(root);
         buildDark();
         showSetup();
-        if (CamService.instance != null) goDark();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (!dark) showSetup(); // refresh running status
     }
 
     @Override
@@ -63,7 +68,10 @@ public class CamActivity extends Activity {
 
     private void showSetup() {
         dark = false;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        handler.removeCallbacks(statusTick);
         setBrightness(-1f);
+        getWindow().getDecorView().setSystemUiVisibility(0);
         if (setupView != null) root.removeView(setupView);
         darkView.setVisibility(View.GONE);
 
@@ -95,6 +103,13 @@ public class CamActivity extends Activity {
         cl.setMargins(0, Ui.dp(this, 18), 0, Ui.dp(this, 10));
         col.addView(card, cl);
 
+        if (CamService.instance != null) {
+            TextView run = Ui.text(this, "● Running in the background\nYou can press Home and use the tablet normally (clock, YouTube…). "
+                    + "The camera keeps working.", 15, Ui.GREEN);
+            run.setPadding(Ui.dp(this, 4), 0, 0, Ui.dp(this, 10));
+            col.addView(run);
+        }
+
         int cams = Camera.getNumberOfCameras();
         if (cams > 1) {
             final int cur = prefs.getInt("camera", 0);
@@ -103,6 +118,7 @@ public class CamActivity extends Activity {
                 @Override
                 public void run() {
                     prefs.edit().putInt("camera", (cur + 1) % Camera.getNumberOfCameras()).apply();
+                    reload();
                     showSetup();
                 }
             });
@@ -113,6 +129,7 @@ public class CamActivity extends Activity {
             @Override
             public void run() {
                 prefs.edit().putInt("quality", (q + 1) % QUALITY.length).apply();
+                reload();
                 showSetup();
             }
         });
@@ -122,6 +139,7 @@ public class CamActivity extends Activity {
             @Override
             public void run() {
                 prefs.edit().putBoolean("autostart", !auto).apply();
+                reload();
                 showSetup();
             }
         });
@@ -131,6 +149,7 @@ public class CamActivity extends Activity {
             @Override
             public void run() {
                 prefs.edit().putBoolean("motionRec", !mot).apply();
+                reload();
                 showSetup();
             }
         });
@@ -142,22 +161,40 @@ public class CamActivity extends Activity {
                 @Override
                 public void run() {
                     prefs.edit().putInt("sens", (sens + 1) % 3).apply();
+                    reload();
                     showSetup();
                 }
             });
         }
+        final boolean hideN = prefs.getBoolean("hideNotif", false);
+        TextView nBtn = option(col, "Notification", CamService.canHideNotification()
+                ? (hideN ? "Hidden" : "Shown")
+                : "Hide… (opens Android settings)");
+        Ui.tap(nBtn, new Runnable() {
+            @Override
+            public void run() {
+                if (CamService.canHideNotification()) {
+                    prefs.edit().putBoolean("hideNotif", !hideN).apply();
+                    if (CamService.instance != null) CamService.instance.applyNotification();
+                    showSetup();
+                } else {
+                    openNotificationSettings();
+                }
+            }
+        });
         TextView newPin = option(col, "PIN", "Make a new PIN");
         Ui.tap(newPin, new Runnable() {
             @Override
             public void run() {
                 prefs.edit().remove("pin").apply();
                 CamService.pin(CamActivity.this);
+                reload();
                 showSetup();
             }
         });
 
         boolean running = CamService.instance != null;
-        TextView start = Ui.key(this, running ? "Back to dark screen" : "Start baby cam");
+        TextView start = Ui.key(this, running ? "🕒 Show clock screen" : "Start baby cam");
         start.setTextSize(20);
         start.setTextColor(Ui.BG);
         start.setBackgroundDrawable(Ui.rounded(this, Ui.ACCENT, 14));
@@ -168,7 +205,6 @@ public class CamActivity extends Activity {
             @Override
             public void run() {
                 if (CamService.instance != null) {
-                    CamService.instance.reloadSettings();
                     goDark();
                 } else if (askPermissions()) {
                     startCam();
@@ -185,6 +221,7 @@ public class CamActivity extends Activity {
             Ui.tap(stop, new Runnable() {
                 @Override
                 public void run() {
+                    CamService.scheduleWatchdog(CamActivity.this, false);
                     stopService(new Intent(CamActivity.this, CamService.class));
                     handler.postDelayed(new Runnable() {
                         @Override
@@ -203,6 +240,7 @@ public class CamActivity extends Activity {
         viewer.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                CamService.scheduleWatchdog(CamActivity.this, false);
                 stopService(new Intent(CamActivity.this, CamService.class));
                 prefs.edit().putString("role", "viewer").apply();
                 startActivity(new Intent(CamActivity.this, FindActivity.class));
@@ -270,36 +308,86 @@ public class CamActivity extends Activity {
         handler.postDelayed(new Runnable() {
             @Override
             public void run() {
-                goDark();
+                showSetup();
+                android.widget.Toast.makeText(CamActivity.this,
+                        "Baby cam is running. You can press Home now.", android.widget.Toast.LENGTH_LONG).show();
             }
-        }, 600);
+        }, 800);
     }
 
-    // ---------------- Dark screen ----------------
+    /** Applies changed settings to the running camera. */
+    private void reload() {
+        if (CamService.instance != null) CamService.instance.reloadSettings();
+    }
+
+    private void openNotificationSettings() {
+        android.widget.Toast.makeText(this, "Turn OFF \"Baby cam\" here. The camera keeps running.",
+                android.widget.Toast.LENGTH_LONG).show();
+        try {
+            Intent i = new Intent("android.settings.CHANNEL_NOTIFICATION_SETTINGS");
+            i.putExtra("android.provider.extra.APP_PACKAGE", getPackageName());
+            i.putExtra("android.provider.extra.CHANNEL_ID", "cam");
+            startActivity(i);
+        } catch (Exception e) {
+            try {
+                Intent i = new Intent("android.settings.APP_NOTIFICATION_SETTINGS");
+                i.putExtra("android.provider.extra.APP_PACKAGE", getPackageName());
+                startActivity(i);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    // ---------------- Clock screen (optional) ----------------
+
+    private TextView clockTime, clockDate;
+    private boolean dim;
 
     private void buildDark() {
         darkView = new FrameLayout(this);
         darkView.setBackgroundColor(0xFF000000);
-        darkStatus = Ui.text(this, "", 12, 0xFF2E3238);
+
+        LinearLayout center = Ui.column(this);
+        center.setGravity(Gravity.CENTER);
+        clockTime = Ui.text(this, "", 96, 0xFFE6E8EB);
+        clockTime.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        clockTime.setGravity(Gravity.CENTER);
+        clockDate = Ui.text(this, "", 22, Ui.DIM);
+        clockDate.setGravity(Gravity.CENTER);
+        center.addView(clockTime);
+        center.addView(clockDate);
+        darkView.addView(center, new FrameLayout.LayoutParams(-1, -1));
+
+        darkStatus = Ui.text(this, "", 12, 0xFF5A6068);
         darkStatus.setGravity(Gravity.CENTER);
         FrameLayout.LayoutParams sl = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
-        sl.bottomMargin = Ui.dp(this, 24);
+        sl.bottomMargin = Ui.dp(this, 20);
         darkView.addView(darkStatus, sl);
 
-        darkControls = Ui.column(this);
+        darkControls = Ui.row(this);
         darkControls.setGravity(Gravity.CENTER);
         darkControls.setVisibility(View.GONE);
-        TextView settings = Ui.key(this, "Settings / Stop");
-        darkControls.addView(settings, new LinearLayout.LayoutParams(Ui.dp(this, 240), Ui.dp(this, 60)));
-        TextView hint = Ui.text(this, "The camera keeps running while the screen is dark.\nYou can also press the power button.", 13, Ui.DIM);
-        hint.setGravity(Gravity.CENTER);
-        hint.setPadding(0, Ui.dp(this, 14), 0, 0);
-        darkControls.addView(hint);
-        darkView.addView(darkControls, new FrameLayout.LayoutParams(-1, -1));
+        TextView settings = Ui.key(this, "Settings");
+        TextView dimBtn = Ui.key(this, "Dim / bright");
+        darkControls.addView(settings, new LinearLayout.LayoutParams(Ui.dp(this, 160), Ui.dp(this, 56)));
+        LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(Ui.dp(this, 160), Ui.dp(this, 56));
+        dl.leftMargin = Ui.dp(this, 12);
+        darkControls.addView(dimBtn, dl);
+        FrameLayout.LayoutParams cl = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
+        cl.topMargin = Ui.dp(this, 40);
+        darkView.addView(darkControls, cl);
         Ui.tap(settings, new Runnable() {
             @Override
             public void run() {
                 showSetup();
+            }
+        });
+        Ui.tap(dimBtn, new Runnable() {
+            @Override
+            public void run() {
+                dim = !dim;
+                prefs.edit().putBoolean("clockDim", dim).apply();
+                applyDim();
             }
         });
 
@@ -313,49 +401,59 @@ public class CamActivity extends Activity {
         root.addView(darkView, new FrameLayout.LayoutParams(-1, -1));
     }
 
+    /** Big clock that keeps the screen on. The camera runs either way. */
     private void goDark() {
         dark = true;
         if (setupView != null) {
             root.removeView(setupView);
             setupView = null;
         }
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         darkView.setVisibility(View.VISIBLE);
         darkControls.setVisibility(View.GONE);
-        setBrightness(0.01f);
+        dim = prefs.getBoolean("clockDim", true);
+        applyDim();
         hideBars();
         updateDarkStatus();
     }
 
-    /** Tap on the black screen: show controls for a few seconds. */
+    private void applyDim() {
+        setBrightness(dim ? 0.05f : -1f);
+        clockTime.setTextColor(dim ? 0xFF8A9099 : 0xFFE6E8EB);
+    }
+
+    /** Tap the clock: show buttons for a few seconds. */
     private void wake() {
-        setBrightness(-1f);
         darkControls.setVisibility(View.VISIBLE);
         handler.removeCallbacks(backToDark);
-        handler.postDelayed(backToDark, 8000);
+        handler.postDelayed(backToDark, 6000);
     }
 
     private final Runnable backToDark = new Runnable() {
         @Override
         public void run() {
-            if (dark) goDark();
+            if (dark) darkControls.setVisibility(View.GONE);
         }
     };
 
     private void updateDarkStatus() {
         handler.removeCallbacks(statusTick);
         if (!dark) return;
+        java.util.Date now = new java.util.Date();
+        clockTime.setText(android.text.format.DateFormat.getTimeFormat(this).format(now));
+        clockDate.setText(new java.text.SimpleDateFormat("EEEE, MMMM d", java.util.Locale.getDefault()).format(now));
         CamService s = CamService.instance;
         String st;
         if (s == null) {
-            st = "Starting…";
+            st = "Baby cam is off";
         } else {
             int v = s.viewerCount();
-            st = (s.recorder.isRecording() ? "⏺ REC   " : "") + "● Live   " + Net.ip(this) + ":" + CamServer.HTTP_PORT + "   PIN " + CamService.pin(this)
-                    + (v > 0 ? "   " + v + " watching" : "")
+            st = (s.recorder.isRecording() ? "⏺ REC   " : "") + "● Baby cam on"
+                    + (v > 0 ? "   ·   " + v + " watching" : "")
                     + (CamService.lastError != null ? "\n" + CamService.lastError : "");
         }
-        darkStatus.setText(st + "\ntap to show controls");
-        handler.postDelayed(statusTick, 2000);
+        darkStatus.setText(st);
+        handler.postDelayed(statusTick, 1000);
     }
 
     private final Runnable statusTick = new Runnable() {
@@ -380,11 +478,9 @@ public class CamActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (dark) {
-            wake();
-        } else if (CamService.instance != null) {
-            goDark();
+            showSetup();
         } else {
-            super.onBackPressed();
+            super.onBackPressed(); // leaves the app; the camera keeps running
         }
     }
 }
