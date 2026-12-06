@@ -10,6 +10,8 @@ on:
       - ".github/workflows/trackpad.yml"
       - "wifi-printer/**"
       - ".github/workflows/printer.yml"
+      - "babycam/**"
+      - ".github/workflows/babycam.yml"
       - "README.md"
   workflow_dispatch:
     inputs:
